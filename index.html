@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en-GB">
+<html lang="en-GB" data-theme="mono">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,64 +9,81 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis">
-<meta name="theme-color" content="#0b0d12">
+<meta name="theme-color" content="#000000">
 <title>Jarvis</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body data-state="sleep">
+<canvas id="viz" aria-hidden="true"></canvas>
 <header>
-  <button id="openList" type="button">Reminders <span id="count"></span></button>
-  <button id="openSettings" type="button">Settings</button>
+  <button id="openMenu" class="icon" type="button" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M4 8h16M4 16h10"/></svg><span id="count"></span></button>
+  <button id="dismiss" class="icon" type="button" aria-label="Dismiss Jarvis"><svg viewBox="0 0 24 24"><path d="M12 4v7M7.5 7a7 7 0 1 0 9 0"/></svg></button>
 </header>
-
 <main>
-  <button id="orb" type="button" aria-label="Talk to Jarvis"><span></span></button>
-  <p id="status" role="status">Tap to wake</p>
-  <div id="caption" aria-live="polite"></div>
-  <div id="links"></div>
+  <div id="stage"><button id="orb" type="button" aria-label="Talk to Jarvis"></button></div>
+  <div id="words">
+    <p id="status" role="status">Tap to begin</p>
+    <div id="caption" aria-live="polite"></div>
+    <div id="links"></div>
+  </div>
 </main>
-
 <footer>
-  <form id="typed">
-    <input id="text" autocomplete="off" enterkeyhint="send" placeholder="Or type to Jarvis" aria-label="Message">
-    <button type="submit">Send</button>
-  </form>
-  <button id="dismiss" type="button">Dismiss Jarvis</button>
+  <div id="quick"><button id="doBriefing" type="button">Daily briefing</button><button id="doWeather" type="button">Weather report</button></div>
+  <form id="typed"><input id="text" autocomplete="off" enterkeyhint="send" placeholder="Type to Jarvis" aria-label="Message"><button type="submit">Send</button></form>
 </footer>
 
-<dialog id="listDlg">
-  <h2>Reminders</h2><ul id="reminders"></ul>
-  <h2>Remembered facts</h2><ul id="facts"></ul>
-  <form method="dialog"><button>Close</button></form>
+<dialog id="menu" aria-labelledby="menuTitle">
+  <div class="bar"><button id="back" class="icon" type="button" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h1 id="menuTitle">Settings</h1><button id="closeMenu" class="icon" type="button" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <nav data-page="home">
+    <button type="button" data-go="reminders">Reminders</button>
+    <button type="button" data-go="setup">Setup</button>
+    <button type="button" data-go="utility">Utility</button>
+    <button type="button" data-go="ui">UI</button>
+  </nav>
+  <section data-page="reminders" hidden>
+    <ul id="reminders"></ul><h2>Remembered facts</h2><ul id="facts"></ul>
+  </section>
+  <section data-page="setup" hidden>
+    <label>Gemini API key <input id="gemini" type="password" autocomplete="off"></label>
+    <label>ElevenLabs API key (optional) <input id="eleven" type="password" autocomplete="off"></label>
+    <label>ElevenLabs voice ID (optional) <input id="voice" autocomplete="off"></label>
+    <label>Spotify Client ID (optional) <input id="spotifyId" autocomplete="off"></label>
+    <p class="hint">Spotify redirect address: <code id="redirect"></code></p>
+    <label>Apple voice <select id="appleVoice"></select></label>
+    <label>Listening method <select id="hearing"><option value="">Automatic</option><option value="phone">iPhone speech recognition</option><option value="record">Record and transcribe</option></select></label>
+    <div class="row"><button id="save" type="button">Save</button><button id="testVoice" type="button">Test voice</button><button id="connect" type="button">Connect Spotify</button></div>
+    <p id="setMsg" role="status"></p>
+    <h2>Move setup to iPhone</h2>
+    <p class="hint">Treat this code like a password. It contains your keys.</p>
+    <div class="row"><button id="makeQr" type="button">Show setup code</button><label class="filebtn">Scan setup code<input id="scan" type="file" accept="image/*" capture="environment"></label></div>
+    <div id="qr"></div>
+    <label>Or paste a setup code <input id="paste" autocomplete="off"></label>
+    <button id="usePaste" type="button">Use pasted code</button>
+    <p class="hint">Voice by ElevenLabs when enabled. Weather by Open-Meteo. Powered by TfL Open Data.</p>
+  </section>
+  <section data-page="utility" hidden>
+    <label class="check"><input id="textOn" type="checkbox"> Show the text box</label>
+    <label class="check"><input id="clockTimers" type="checkbox"> Use iPhone Clock timers</label>
+    <p class="hint">Clock timers need a Shortcut named "Jarvis Timer".</p>
+    <h2>Programmed responses</h2>
+    <p class="hint">Put each phrase or reply on its own line. With several replies, he picks one at random.</p>
+    <div id="lines"></div>
+    <button id="addLine" type="button">Add a response</button>
+  </section>
+  <section data-page="ui" hidden>
+    <div id="themes">
+      <button type="button" data-theme-pick="mono"><b>Minimal</b>Black and white</button>
+      <button type="button" data-theme-pick="hud"><b>Armour display</b>Blue instruments and readouts</button>
+      <button type="button" data-theme-pick="galaxy"><b>Galaxy</b>A living cluster of stars</button>
+    </div>
+  </section>
 </dialog>
-
-<dialog id="setDlg">
-  <h2>Settings</h2>
-  <label>Gemini API key <input id="gemini" type="password" autocomplete="off"></label>
-  <label>ElevenLabs API key (optional) <input id="eleven" type="password" autocomplete="off"></label>
-  <label>ElevenLabs voice ID (optional) <input id="voice" autocomplete="off"></label>
-  <label>Spotify Client ID (optional) <input id="spotifyId" autocomplete="off"></label>
-  <p class="hint">Spotify redirect address: <code id="redirect"></code></p>
-  <label>Apple voice <select id="appleVoice"></select></label>
-  <label class="check"><input id="clockTimers" type="checkbox"> Use iPhone Clock timers (needs the "Jarvis Timer" Shortcut)</label>
-  <div class="row"><button id="save" type="button">Save</button><button id="connect" type="button">Connect Spotify</button></div>
-  <p id="setMsg" role="status"></p>
-  <h2>Move setup to iPhone</h2>
-  <p class="hint">Treat this code like a password. It contains your keys.</p>
-  <div class="row"><button id="makeQr" type="button">Show setup code</button>
-  <label class="filebtn">Scan setup code<input id="scan" type="file" accept="image/*" capture="environment"></label></div>
-  <div id="qr"></div>
-  <label>Or paste a setup code <input id="paste" autocomplete="off"></label>
-  <button id="usePaste" type="button">Use pasted code</button>
-  <p class="hint">Voice by ElevenLabs when enabled. Weather by Open-Meteo. Powered by TfL Open Data.</p>
-  <form method="dialog"><button>Close</button></form>
-</dialog>
-
 <script src="qrcode.js"></script>
 <script src="jsQR.js"></script>
-<script src="app.js"></script>
+<script src="visuals.js?v=2"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

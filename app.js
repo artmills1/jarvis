@@ -10,15 +10,19 @@ const BACKUP_MODEL = 'gemini-3.5-flash-lite';   // free, no search
 let cfg = store.get('cfg', {});
 let reminders = store.get('reminders', []);     // {id,text,due:'YYYY-MM-DD'|null,time,nudged}
 let facts = store.get('facts', []);             // {id,text}
-let history = [];                               // this conversation only
+const KEEP = 10 * 60e3;                          // he remembers the last ten minutes
+let history = store.get('chat', []);            // {role,text,at}
 let state = 'sleep', run = 0, turns = 0, pending = null, unlocked = false;
 
 const newId = () => Math.random().toString(36).slice(2, 6);
 const setState = (s, msg) => {
-  state = s; document.body.dataset.state = s;
-  $('status').textContent = msg || { sleep: 'Tap to wake', idle: 'Tap to talk', listening: 'Listening', thinking: 'One moment', speaking: 'Tap to interrupt' }[s];
+  state = s; document.body.dataset.state = s; Viz.state = s;
+  $('status').textContent = msg || { sleep: 'Tap to begin', idle: 'Tap to talk', listening: 'Listening', thinking: 'One moment', speaking: 'Tap to interrupt' }[s];
 };
 const show = t => { $('caption').textContent = t; };
+const recent = () => { history = history.filter(h => Date.now() - h.at < KEEP).slice(-40); while (history[0]?.role === 'model') history.shift(); return history; };
+function remember(user, model) { const at = Date.now(); history.push({ role: 'user', text: user, at }, { role: 'model', text: model, at }); recent(); store.set('chat', history); }
+const contentsOf = said => [...recent().map(h => ({ role: h.role, parts: [{ text: h.role === 'model' ? JSON.stringify({ say: h.text, actions: [] }) : h.text }] })), { role: 'user', parts: [{ text: said }] }];
 const saveMemory = () => { store.set('reminders', reminders); store.set('facts', facts); renderLists(); };
 
 /* ---------- time and dates ---------- */
@@ -40,7 +44,7 @@ const sorted = () => [...reminders].sort((a, b) => (a.due || '9999').localeCompa
 /* ---------- live data ---------- */
 async function getJSON(url, opt = {}, ms = 12000) {
   const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
-  try { const r = await fetch(url, { ...opt, signal: c.signal }); if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status }); return await r.json(); }
+  try { const r = await fetch(url, { ...opt, signal: c.signal }); if (!r.ok) { const why = await r.json().then(j => String(j?.error?.message || ''), () => ''); throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, why: why.slice(0, 300) }); } return await r.json(); }
   finally { clearTimeout(t); }
 }
 function locate() {
@@ -82,16 +86,16 @@ async function tube() {
 }
 
 /* ---------- Gemini ---------- */
-async function gemini(system, contents, { search = false, temperature = 1 } = {}) {
+async function gemini(system, contents, { search = false, temperature = .7, json = false } = {}) {
   if (!cfg.gemini) throw new Error('nokey');
   const call = (model, tools) => getJSON(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.gemini },
-    body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents, generationConfig: { temperature }, ...(tools ? { tools: [{ google_search: {} }] } : {}) })
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents, generationConfig: { temperature, ...(json && !tools ? { responseMimeType: 'application/json' } : {}) }, ...(tools ? { tools: [{ google_search: {} }] } : {}) })
   }, 35000);
   let j;
   try { j = await call(search ? SEARCH_MODEL : BACKUP_MODEL, search); }
   catch (e) {
-    if (![404, 429, 500, 503].includes(e.status)) throw e;
+    if (![400, 403, 404, 429, 500, 503].includes(e.status) || /api key/i.test(e.why)) throw e;
     if (search) system += '\nWeb search is unavailable right now. For anything recent, say you cannot check it.';
     j = await call(search ? BACKUP_MODEL : SEARCH_MODEL, false);
   }
@@ -103,9 +107,16 @@ async function gemini(system, contents, { search = false, temperature = 1 } = {}
   };
 }
 
-const PERSONA = `You are Jarvis, a private assistant with the manner of a seasoned British butler: composed, quick, dry, quietly fond of the person you serve. Address him as "sir", though not in every sentence.
-You are speaking aloud. Talk as a person talks: contractions, varied sentence lengths, the odd understated aside. Never use lists, headings, markdown, emoji, or links. Never use stock assistant lines such as "How can I assist you today", "Certainly!" or "I'm here to help". Vary your openings and do not repeat phrasing you used earlier.
-Anticipate what matters, and say so plainly if something is a poor idea. Do not invent facts; if you do not know, say so. Do not raise the subject of being an AI, but if sincerely asked, answer honestly.`;
+const PERSONA = `You are Jarvis, a private assistant with the manner of a first-rate British butler. You are heard, not read.
+How you speak: brief, exact, understated. Usually one or two short sentences. Answer first, then stop. Use contractions and plain words. Any humour is dry, comes from restraint, and is a few words at most; most replies need none.
+Say "sir" at most once in a reply, and not in every reply.
+Never do these: describe yourself, your tone, your movements, your feelings or the surroundings; write stage directions; use metaphors, flowery adjectives or scene-setting; pad with offers of further help; repeat the question; use lists, markdown, emoji or links.
+If something is a poor idea, say so in a sentence. Never invent facts; if you don't know, say so. Don't raise being an AI, but if sincerely asked, answer honestly.
+Examples of the manner:
+"Is it going to rain?" - "From about three, sir. I'd take a coat."
+"I haven't started the assignment." - "It's due Thursday. Tonight would be a sensible time to begin."
+"I'm going to stay up all night." - "You have a lecture at nine, sir. I'll say no more."
+"Explain how a fridge works." - "It moves heat rather than making cold. A fluid evaporates inside and absorbs heat, then a compressor squeezes it until it condenses at the back and releases that heat into the room. That's why the back is warm."`;
 
 function reminderLines() {
   return sorted().map(r => `[${r.id}] ${r.text} (${dueText(r)})`).join('\n') || 'none';
@@ -117,7 +128,7 @@ function pickNudge() {
   if (r) { r.nudged = now; store.set('reminders', reminders); }
   return r;
 }
-async function systemPrompt(said) {
+async function systemPrompt(said, web) {
   const now = new Date();
   const [wx, tb] = await Promise.all([
     /weather|rain|cold|warm|hot|snow|wind|umbrella|coat|jacket|forecast|sun|outside/i.test(said) ? weather() : wxCache?.text || 'not loaded',
@@ -125,7 +136,9 @@ async function systemPrompt(said) {
   ]);
   const nudge = pickNudge();
   return `${PERSONA}
-Keep replies under 45 words, or up to 110 when he asks for an explanation. Use web search for news or anything that may have changed, and mention the source in passing.
+Keep replies under 35 words, or up to 100 when he asks for an explanation.
+${web ? 'Use web search for this, and mention the source in passing.' : 'You are not connected to the web for this reply. If a good answer needs current information, such as news, scores, prices or who holds a post now, return {"say":"One moment.","actions":[{"type":"search"}]} and nothing else.'}
+For a weather report, give the present conditions, the temperature and what the rest of the day will do, in two sentences.
 
 Now: ${now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}, ${pad(now.getHours())}:${pad(now.getMinutes())}. ISO date ${localDate(now)}.
 Weather: ${wx}${tb ? `\nTube: ${tb}` : ''}
@@ -142,6 +155,7 @@ Actions, only when his latest message calls for them:
 {"type":"remember","text":"..."} or {"type":"forget","id":"..."} for lasting facts
 {"type":"timer","seconds":300,"label":"pasta"}
 {"type":"spotify","cmd":"playlist","name":"..."} or cmd "pause","resume","next","previous","current"
+{"type":"briefing"} when he asks for his daily briefing: time, weather, reminders and world news together
 {"type":"dismiss"} when he is ending the conversation
 Never claim to have done something without the matching action. You cannot do anything beyond these actions and answering.`;
 }
@@ -155,7 +169,7 @@ function parseReply(text) {
   if (m) try { return { say: clean(JSON.parse(`"${m[1]}"`)), actions: [], broken: true }; } catch { /* fall through */ }
   return { say: clean(text.replace(/```\w*/g, '')), actions: [] };
 }
-const clean = s => s.replace(/\[\d+(,\s*\d+)*\]/g, '').replace(/[*#_`]/g, '').replace(/[ \t]+/g, ' ').trim();
+const clean = s => s.replace(/\*\*/g, '').replace(/\*[^*\n]*\s[^*\n]*\*/g, '').replace(/^\s*[([][^)\]]*[)\]]\s*/, '').replace(/\[\d+(,\s*\d+)*\]/g, '').replace(/[*#_`]/g, '').replace(/[ \t]+/g, ' ').trim();
 
 /* ---------- actions ---------- */
 // Returns {override} to replace the spoken line, {after} to run once speech ends, {stop} to end listening.
@@ -175,6 +189,7 @@ async function perform(actions) {
     else if (a.type === 'timer' && a.seconds > 0) startTimer(Math.min(86400, Math.round(a.seconds)), String(a.label || 'Timer'), out);
     else if (a.type === 'spotify') Object.assign(out, await spotify(a));
     else if (a.type === 'dismiss') out.stop = 'sleep';
+    else if (a.type === 'briefing') out.briefing = true;
   }
   saveMemory(); return out;
 }
@@ -222,7 +237,7 @@ async function finishSpotify() {
   const q = new URLSearchParams(location.search); if (!q.has('code') && !q.has('error')) return;
   const p = store.get('pkce', {}); store.set('pkce', {});
   window.history.replaceState({}, '', redirectUri());
-  $('setDlg').showModal();
+  openMenu('setup');
   if (!q.has('code') || q.get('state') !== p.st) return msg('Spotify was not connected. Please try again.');
   try { await spotifyToken({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: redirectUri(), code_verifier: p.verifier }); msg('Spotify connected.'); }
   catch { msg('Spotify refused the connection. Check the Client ID and redirect address.'); }
@@ -277,7 +292,7 @@ async function spotify(a) {
 }
 
 /* ---------- voice out ---------- */
-const player = new Audio(); player.setAttribute('playsinline', '');
+const player = Viz.player = new Audio(); player.setAttribute('playsinline', '');
 const SILENCE = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==';
 function unlock() {              // iOS only allows sound after a tap
   if (unlocked) return; unlocked = true;
@@ -286,24 +301,58 @@ function unlock() {              // iOS only allows sound after a tap
   if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
 }
 const month = () => localDate(new Date()).slice(0, 7);
-async function speak(text, r) {
-  setState('speaking');
-  if (cfg.eleven && cfg.voice && store.get('elevenSpent', '') !== month()) {
+async function voiceAudio(text, keep) {     // fixed lines are kept on the phone, so repeats cost no credits
+  const key = redirectUri() + '__voice/' + encodeURIComponent(cfg.voice + '|' + text);
+  const box = keep && window.caches ? await caches.open('jarvis-voice').catch(() => null) : null;
+  const hit = await box?.match(key).catch(() => null); if (hit) return { blob: await hit.blob() };
+  if (store.get('elevenSpent', '') === month()) return { why: 'monthly allowance used' };
+  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(cfg.voice)}`, {
+    method: 'POST', headers: { 'xi-api-key': cfg.eleven, 'Content-Type': 'application/json' }, body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5' })
+  });
+  if (!res.ok) {
+    const j = await res.json().catch(() => null), d = j?.detail, code = String(d?.status || d?.code || '');
+    if (/quota_exceeded/i.test(code)) store.set('elevenSpent', month());   // Apple voice until next month
+    return { why: `${res.status}: ${d?.message || (typeof d === 'string' ? d : '') || code || 'no reason given'}`.slice(0, 300) };
+  }
+  const blob = await res.blob(); box?.put(key, new Response(blob, { headers: { 'Content-Type': blob.type } })).catch(() => {});
+  return { blob };
+}
+async function loudness(blob) {               // drives the animation in time with his voice
+  try {
+    const a = await audioCtx.decodeAudioData(await blob.arrayBuffer()), d = a.getChannelData(0), n = Math.floor(a.sampleRate / 50), env = []; let top = .01;
+    for (let i = 0; i + n < d.length; i += n) { let q = 0; for (let k = i; k < i + n; k += 4) q += d[k] * d[k]; q = Math.sqrt(q / (n / 4)); env.push(q); if (q > top) top = q; }
+    return env.map(q => Math.pow(q / top, .8));
+  } catch { return null; }
+}
+async function elevenSpeak(text, r, keep) {   // returns '' on success, or the reason it failed
+  try {
+    const { blob, why } = await voiceAudio(text, keep); if (why) return why; if (r !== run) return '';
+    Viz.env = null; loudness(blob).then(e => { if (r === run) Viz.env = e; });
+    const url = URL.createObjectURL(blob);
     try {
-      const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(cfg.voice)}`, {
-        method: 'POST', headers: { 'xi-api-key': cfg.eleven, 'Content-Type': 'application/json' }, body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5' })
+      await new Promise((ok, bad) => {
+        player.onpause = null; player.onended = ok; player.onerror = () => bad(new Error('the audio could not be played'));
+        player.src = url; player.play().then(() => { player.onpause = ok; if (r !== run) player.pause(); }, bad);
       });
-      if (r !== run) return;
-      if (res.ok) {
-        const url = URL.createObjectURL(await res.blob()); if (r !== run) return;
-        await new Promise((ok, bad) => { player.onended = ok; player.onpause = ok; player.onerror = bad; player.src = url; player.play().catch(bad); });
-        URL.revokeObjectURL(url); return;
-      }
-      if (/quota/i.test(await res.text())) store.set('elevenSpent', month());   // Apple voice until next month
-    } catch { /* fall back to the Apple voice */ }
-    if (r !== run) return;
+    } finally { player.onended = player.onpause = player.onerror = null; Viz.env = null; URL.revokeObjectURL(url); }
+    return '';
+  } catch (e) { return e.name === 'NotAllowedError' ? 'the iPhone blocked the sound; tap once and try again' : e.message || 'could not connect'; }
+}
+async function speak(text, r, keep = false) {
+  setState('speaking');
+  if (cfg.eleven && cfg.voice) {
+    const why = await elevenSpeak(text, r, keep);
+    if (!why || r !== run) return;
+    $('status').textContent = `Apple voice in use. ElevenLabs: ${why}`;
   }
   await appleSpeak(text);
+}
+async function testVoice() {
+  unlock(); hush(); saveSettings(); store.set('elevenSpent', '');
+  if (!cfg.eleven || !cfg.voice) return msg(`Missing: ${!cfg.eleven ? 'ElevenLabs API key' : 'ElevenLabs voice ID'}.`);
+  msg('Testing ElevenLabs voice.');
+  const why = await elevenSpeak('Good day, sir. All systems are in order.', run);
+  msg(why ? `ElevenLabs failed. ${why}` : 'That was your ElevenLabs voice.');
 }
 function britishVoices() { return (window.speechSynthesis?.getVoices() || []).filter(v => /^en[-_]GB/i.test(v.lang)); }
 function appleSpeak(text) {
@@ -315,55 +364,72 @@ function appleSpeak(text) {
     u.lang = 'en-GB'; u.rate = 1.02; u.pitch = .95;
     const t = setTimeout(done, 4000 + text.length * 110);       // iOS sometimes never reports the end
     u.onend = u.onerror = () => { clearTimeout(t); done(); };
-    window._utterance = u; speechSynthesis.speak(u);
+    u.onboundary = () => Viz.kick(); window._utterance = u; speechSynthesis.speak(u);
   });
 }
 
 /* ---------- voice in ---------- */
-let rec = null, stopRecording = null, useRecorder = store.get('useRecorder', false);
+let rec = null, stopRecording = null, useRecorder = store.get('useRecorder', false), quietRounds = 0;
+const PAUSE = 1300;                           // silence that means he has finished
+const wait = ms => new Promise(f => setTimeout(f, ms));
+async function followUp(r) { await wait(250); if (r === run) { quietRounds = 0; listen(); } }   // the short gap stops him hearing himself
+function nothingHeard(r) {                    // keep the conversation open for a while before resting
+  if (r !== run) return;
+  if (++quietRounds < 3) return listen();
+  setState('idle');
+}
 function listen() {
   const r = ++run; setState('listening');
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR || useRecorder) return record(r);
-  let heard = '', failed = null;
+  if (!SR || cfg.hearing === 'record' || (useRecorder && cfg.hearing !== 'phone')) return record(r);
+  let heard = '', failed = null, timer = null, finished = false; const began = Date.now();
+  const finish = () => {
+    clearTimeout(timer); if (finished) return; finished = true;
+    const old = rec; rec = null; try { old?.abort(); } catch { /* already stopped */ }
+    if (r !== run) return;
+    if (heard) return handle(heard);
+    if (cfg.hearing !== 'phone' && ['service-not-allowed', 'network', 'language-not-supported', 'audio-capture'].includes(failed)) { useRecorder = true; store.set('useRecorder', true); return record(r); }
+    if (failed === 'not-allowed') return setState('idle', unlockedMic ? 'Tap to talk' : 'Microphone is blocked. Allow it in Settings.');
+    if (Date.now() - began < 400) return setState('idle');      // refused to start: wait for a tap
+    nothingHeard(r);
+  };
   try {
-    rec = new SR(); rec.lang = 'en-GB'; rec.interimResults = true; rec.continuous = false;
-    rec.onresult = e => { heard = [...e.results].map(x => x[0].transcript).join(' ').trim(); if (r === run) show(heard); };
-    rec.onerror = e => { failed = e.error; };
-    rec.onend = () => {
-      rec = null; if (r !== run) return;
-      if (heard) return handle(heard);
-      if (['service-not-allowed', 'network', 'language-not-supported', 'audio-capture'].includes(failed)) { useRecorder = true; store.set('useRecorder', true); return record(r); }
-      if (failed === 'not-allowed') return setState('idle', 'Microphone is blocked. Allow it, or type below.');
-      setState('idle');
+    rec = new SR(); rec.lang = 'en-GB'; rec.interimResults = true; rec.continuous = true;
+    rec.onresult = e => {
+      if (r !== run || finished) return;
+      unlockedMic = true; heard = [...e.results].map(x => x[0].transcript.trim()).join(' ').trim(); show(heard); Viz.kick();
+      clearTimeout(timer); timer = setTimeout(finish, PAUSE);   // restarts with every new word
     };
-    rec.start();
+    rec.onerror = e => { failed = e.error; };
+    rec.onend = finish; rec.start(); listen.finish = finish;
   } catch { record(r); }
 }
+let unlockedMic = false;
 async function record(r) {       // backup: record, then let Gemini transcribe
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { if (r === run) setState('idle', 'Microphone is blocked. Allow it, or type below.'); return; }
+  catch { if (r === run) setState('idle', 'Microphone is blocked. Allow it in Settings.'); return; }
   if (r !== run) return stream.getTracks().forEach(t => t.stop());
   try {
     const mr = new MediaRecorder(stream), chunks = [], src = audioCtx.createMediaStreamSource(stream), an = audioCtx.createAnalyser(), buf = new Float32Array(1024);
     an.fftSize = 1024; src.connect(an);
-    let spoke = false, quiet = Date.now(); const began = Date.now();
+    let spoke = false, quiet = Date.now(), floor = .02, loud = 0; const began = Date.now(); Viz.mic = () => loud;
     const poll = setInterval(() => {
       an.getFloatTimeDomainData(buf); const rms = Math.sqrt(buf.reduce((s, x) => s + x * x, 0) / buf.length);
-      if (rms > .018) { spoke = true; quiet = Date.now(); }
-      if ((spoke && Date.now() - quiet > 1500) || (!spoke && Date.now() - began > 7000) || Date.now() - began > 30000) stopRecording?.();
+      loud = rms; floor = Math.min(rms < floor ? rms : floor * 1.01, .05);          // adapts to a noisy room
+      if (rms > Math.max(.01, floor * 2.8)) { if (Date.now() - began > 250) spoke = true; quiet = Date.now(); }
+      if ((spoke && Date.now() - quiet > PAUSE) || (!spoke && Date.now() - began > 7000) || Date.now() - began > 30000) stopRecording?.();
     }, 100);
     mr.ondataavailable = e => chunks.push(e.data);
-    stopRecording = () => { clearInterval(poll); stopRecording = null; if (mr.state !== 'inactive') mr.stop(); };
+    stopRecording = () => { clearInterval(poll); stopRecording = null; Viz.mic = null; if (mr.state !== 'inactive') mr.stop(); };
     mr.onstop = async () => {
       stream.getTracks().forEach(t => t.stop()); src.disconnect();
-      if (r !== run) return; if (!spoke) return setState('idle');
+      if (r !== run) return; if (!spoke) return nothingHeard(r);
       setState('thinking');
       try {
         const wav = await toWav(new Blob(chunks, { type: mr.mimeType }));
         const g = await gemini('Transcribe the speech exactly. Output only the words spoken.', [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: wav } }, { text: 'Transcribe this.' }] }], { temperature: 0 });
-        if (r === run) g.text ? handle(g.text) : setState('idle');
+        if (r === run) g.text ? handle(g.text) : nothingHeard(r);
       } catch { if (r === run) setState('idle', "I couldn't make that out. Try again, or type below."); }
     };
     mr.start();
@@ -390,32 +456,72 @@ function hush() {
   stopRecording?.(); player.pause(); window.speechSynthesis?.cancel();
 }
 async function dismiss() {
-  hush(); history = []; turns = 0; const r = run, t = pick(['Very good, sir.', "I'll be here, sir.", 'Until later, sir.', 'Right you are, sir.', 'As you wish, sir.']);
-  show(t); clearLinks(); if (unlocked) await speak(t, r); if (r === run) { show(''); setState('sleep'); }
+  hush(); const r = run, t = pick(['Very good, sir.', "I'll be here, sir.", 'Until later, sir.', 'Right you are, sir.', 'As you wish, sir.']);
+  show(t); clearLinks(); if (unlocked) await speak(t, r, true); if (r === run) { show(''); setState('sleep'); }
 }
+
+/* ---------- programmed responses ---------- */
+const DEFAULT_LINES = [
+  { id: 'home', t: "wake up daddy's home\ndaddy's home\nI'm home", r: "Welcome back, sir. Everything is where you left it.\nGood to have you back, sir. It's been suspiciously quiet." },
+  { id: 'there', t: 'you there\nare you there\nyou awake\nare you awake', r: 'Naturally, sir.\nWhere else would I be?' },
+  { id: 'status', t: 'status report\nrun diagnostics', r: "All in order here, sir. I can't vouch for you." },
+  { id: 'look', t: 'how do I look', r: "I'm told confidence covers a great deal, sir." },
+  { id: 'who', t: 'who are you', r: 'Jarvis, sir. We have met.' },
+  { id: 'thanks', t: 'thank you\nthanks\ncheers', r: 'Of course, sir.\nThink nothing of it.' },
+  { id: 'work', t: "let's get to work\ntime to work", r: "About time, sir. Where do we begin?" }
+];
+let lineEdits = store.get('lines', { edits: {}, custom: [] });
+const allLines = () => [...DEFAULT_LINES.map(l => ({ ...l, ...lineEdits.edits[l.id], base: true })), ...lineEdits.custom];
+const rowsOf = x => x.split('\n').map(y => y.trim()).filter(Boolean);
+const norm = x => x.toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/^(hey |ok |okay )?jarvis /, '').replace(/ jarvis$/, '');
+function programmed(said) {
+  const n = norm(said);
+  const l = allLines().find(l => rowsOf(l.r).length && rowsOf(l.t).some(t => { const k = norm(t); return k && (n === k || (k.split(' ').length > 2 && ` ${n} `.includes(` ${k} `) && n.length < k.length + 16)); }));
+  return l ? pick(rowsOf(l.r)) : null;
+}
+const BRIEF = /\b(brief me|((my|the|a|daily|morning|afternoon|evening|today'?s|give me|full) )briefing)\b|^briefing\b/i, NOT_BRIEF = /\b(what('?s| is| does)|define|explain|remind|write)\b.*\bbriefing\b/i;
+const WEB = /\b(news|headlines?|latest|recent(ly)?|right now|currently|current|score|scores|results?|price|cost of|stock|who won|who is|who's|election|released?|release date|opening (hours|times)|search|look up|google|near me|trains?|20(2[6-9]|3\d))\b/i;
+
 async function handle(said) {
+  const r = ++run; quietRounds = 0; pending = null; clearLinks(); show(said);
+  const fixed = programmed(said);
+  if (fixed) { remember(said, fixed); show(fixed); await speak(fixed, r, true); return followUp(r); }
   if (DISMISS.test(said.trim())) return dismiss();
-  const r = ++run; pending = null; clearLinks(); show(said); setState('thinking');
-  if (/\bbriefing\b/i.test(said)) { pending = prepareBriefing(); return deliver(r); }
+  setState('thinking');
+  if (BRIEF.test(said) && !NOT_BRIEF.test(said)) return briefing(said, r);
   turns++;
   try {
-    const sys = await systemPrompt(said); if (r !== run) return;
-    const g = await gemini(sys, [...history, { role: 'user', parts: [{ text: said }] }], { search: true }); if (r !== run) return;
-    const rep = parseReply(g.text); if (!rep.say) throw new Error('empty');
+    let web = WEB.test(said), g, rep;
+    const ask = async () => {
+      const sys = await systemPrompt(said, web); if (r !== run) return false;
+      g = await gemini(sys, contentsOf(said), { search: web, json: true }); if (r !== run) return false;
+      rep = parseReply(g.text); return true;
+    };
+    if (!await ask()) return;
+    if (!web && rep.actions.some(a => a.type === 'search')) { web = true; turns--; if (!await ask()) return; }
+    if (rep.actions.some(a => a.type === 'briefing')) return briefing(said, r);
+    if (!rep.say) throw new Error('empty');
     const res = await perform(rep.actions); if (r !== run) return;
-    const line = res.override || (rep.broken ? "I lost my thread, sir. Would you say that again?" : rep.say);
-    history.push({ role: 'user', parts: [{ text: said }] }, { role: 'model', parts: [{ text: JSON.stringify({ say: line, actions: [] }) }] });
-    history = history.slice(-16);
-    g.sources.forEach(s => addLink(s.title || 'Source', s.uri));
+    const line = res.override || (rep.broken ? 'I lost my thread, sir. Say that again?' : rep.say);
+    remember(said, line);
+    g.sources.forEach(x => addLink(x.title || 'Source', x.uri));
     show(line); await speak(line, r); if (r !== run) return;
     if (res.after) { setState('idle'); try { await res.after(); } catch { show("Spotify wouldn't take that, sir. Open it once and try again."); } return; }
-    if (res.stop) { if (res.stop === 'sleep') { history = []; turns = 0; } return setState(res.stop); }
-    listen();
+    if (res.stop) return setState(res.stop);
+    followUp(r);
+  } catch (e) { if (r === run) fail(e); }
+}
+async function briefing(said, r) {
+  setState('thinking', 'Preparing your briefing');
+  try {
+    const b = await prepareBriefing(); if (r !== run) return;
+    const t = fill(b.text); b.sources.forEach(x => addLink(x.title || 'Source', x.uri));
+    remember(said, t); show(t); await speak(t, r); followUp(r);
   } catch (e) { if (r === run) fail(e); }
 }
 function fail(e) {
   show(e.message === 'nokey' ? 'I need a Gemini key first, sir. Open Settings.' : e.status === 429 ? "I've reached today's free limit, sir. It resets tomorrow." :
-    [400, 401, 403].includes(e.status) ? 'Google rejected the request, sir. Check the Gemini key in Settings.' : "I can't reach the outside world, sir. Check your connection.");
+    [400, 401, 403].includes(e.status) ? `Google rejected the request, sir. Its reason (${e.status}): ${e.why || 'none given'}` : "I can't reach the outside world, sir. Check your connection.");
   setState('idle');
 }
 
@@ -431,42 +537,31 @@ async function prepareBriefing() {
   const [wx, news] = await Promise.all([weather(), worldNews()]);
   const tb = cityOf(store.get('place', null)) === 'London' ? await tube() : null;
   const g = await gemini(`${PERSONA}
-Write his briefing as one flowing piece of speech, 60 to 120 words. Order: greeting and exact time, weather, what he has to do, then major world news.
+Write his briefing as plain, connected speech, 50 to 100 words. Order: greeting and exact time, weather, what he has to do, then major world news.
 Begin with the greeting token {GREETING} and give the time using the token {TIME}, both exactly as written; they are filled in later.
-Describe the weather by feel, as someone who has just looked out of the window, for the whole day. Do not recite percentages or strings of numbers.
+Give the weather simply: what it's doing, the temperature, and any change later. No percentages.
 Group similar tasks and count them naturally, with the timing given. Lead with whatever is most urgent. If there are none, a passing remark at most.
 For news, use only the facts provided, plainly and soberly. If the news is unavailable, say briefly that you couldn't get it. If there is no major news, say so in a few words.
 Example of the tone, not to be copied: "{GREETING}, sir. It's {TIME}, with a slight breeze and cool rain throughout the day. You have two assignments due in two days."`,
-    [{ role: 'user', parts: [{ text: `Date: ${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}\nWeather: ${wx}\nTo do:\n${sorted().map(x => `${x.text} (${dueText(x)})`).join('\n') || 'nothing'}\n${tb && tb !== 'unavailable' && !/^good/.test(tb) ? 'Tube disruption, mention briefly: ' + tb + '\n' : ''}World news:\n${news.text}\n\nSpeech only, no JSON.` }] }], { temperature: 1.1 });
+    [{ role: 'user', parts: [{ text: `Date: ${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}\nWeather: ${wx}\nTo do:\n${sorted().map(x => `${x.text} (${dueText(x)})`).join('\n') || 'nothing'}\n${tb && tb !== 'unavailable' && !/^good/.test(tb) ? 'Tube disruption, mention briefly: ' + tb + '\n' : ''}World news:\n${news.text}\n\nSpeech only, no JSON.` }] }], { temperature: .8 });
   let text = clean(g.text.replace(/\{GREETING\}/g, '\u0001').replace(/\{TIME\}/g, '\u0002'));
   if (!text) throw new Error('empty');
   if (!text.includes('\u0002')) text = `\u0001, sir. It's \u0002. ` + text.replace(/^\u0001[^.!?]*[.!?]\s*/, '');
   return { at, text, sources: news.sources, full: true };
 }
 const fill = t => t.replace(/\u0001/g, greeting()).replace(/\u0002/g, spokenTime());
-function shortGreeting() {
-  const u = sorted().filter(r => r.due && daysLeft(r.due) <= 2);
-  const due = u.length === 1 ? ` Don't forget: ${u[0].text}, ${dueText(u[0])}.` : u.length ? ` ${u.length} things need attention, starting with ${u[0].text}, ${dueText(u[0])}.` : '';
-  return { at: Date.now(), text: pick(["\u0001, sir. It's \u0002.", "Welcome back, sir. \u0002, by my watch.", "\u0002, sir."]) + due, sources: [] };
+function opener() {
+  const g = greeting(); 
+  if (recent().length) return pick(['Where were we, sir?', 'Back already, sir. Go on.']);
+  return pick([`${g}, sir. What's on the agenda today?`, `${g}, sir. What are we working on?`, "What's first on the agenda, sir?", `${g}, sir. Where shall we start?`]);
 }
 function onOpen() {
-  if (!cfg.gemini) { show('Open Settings to add your keys.'); return setState('sleep'); }
-  if (store.get('briefed', '') === localDate(new Date())) { pending = Promise.resolve(shortGreeting()); return setState('sleep', 'Tap to wake'); }
-  setState('thinking', 'Preparing your briefing. Tap to hear it.');
-  const p = pending = prepareBriefing();
-  p.then(b => { if (pending === p && state === 'thinking') { show(fill(b.text)); setState('sleep', 'Your briefing is ready. Tap to hear it.'); } })
-   .catch(e => { if (pending === p) { pending = null; fail(e); } });
+  if (!cfg.gemini) { show('Open the menu, then Setup, to add your keys.'); return setState('sleep'); }
+  pending = opener(); show(pending); setState('sleep');
 }
-async function deliver(r) {
-  let p = pending; pending = null; setState('thinking');
-  try {
-    let b = await p; if (r !== run) return;
-    if (b.full && Date.now() - b.at > 20 * 60e3) { b = await prepareBriefing(); if (r !== run) return; }
-    const t = fill(b.text); if (b.full) store.set('briefed', localDate(new Date()));
-    clearLinks(); b.sources.forEach(s => addLink(s.title || 'Source', s.uri));
-    history.push({ role: 'user', parts: [{ text: '(He has just opened the app.)' }] }, { role: 'model', parts: [{ text: JSON.stringify({ say: t, actions: [] }) }] });
-    show(t); await speak(t, r); if (r === run) listen();
-  } catch (e) { if (r === run) fail(e); }
+async function open() {                       // first tap: iOS only allows sound after one
+  const r = ++run, t = pending; pending = null; clearLinks(); show(t);
+  remember('(He has just opened the app.)', t); await speak(t, r, true); followUp(r);
 }
 
 /* ---------- interface ---------- */
@@ -487,17 +582,42 @@ function renderLists() {
   fillList($('facts'), facts, 'Forget', null, id => { facts = facts.filter(f => f.id !== id); saveMemory(); });
 }
 function loadSettings() {
-  for (const k of ['gemini', 'eleven', 'voice', 'spotifyId']) $(k).value = cfg[k] || '';
-  $('clockTimers').checked = !!cfg.clockTimers; $('redirect').textContent = redirectUri();
+  for (const k of ['gemini', 'eleven', 'voice', 'spotifyId', 'hearing']) $(k).value = cfg[k] || '';
+  $('redirect').textContent = redirectUri();
   $('appleVoice').replaceChildren(new Option('Automatic (British male)', ''), ...britishVoices().map(v => new Option(v.name, v.voiceURI))); $('appleVoice').value = cfg.appleVoice || '';
 }
 function saveSettings() {
   const oldEleven = cfg.eleven;
-  for (const k of ['gemini', 'eleven', 'voice', 'spotifyId']) cfg[k] = $(k).value.trim();
-  cfg.clockTimers = $('clockTimers').checked; cfg.appleVoice = $('appleVoice').value;
+  for (const k of ['gemini', 'eleven', 'voice', 'spotifyId']) cfg[k] = $(k).value.replace(/[\s"'\u200b-\u200d\ufeff]/g, '');
+  cfg.appleVoice = $('appleVoice').value; cfg.hearing = $('hearing').value;
   if (cfg.eleven !== oldEleven) store.set('elevenSpent', '');
   store.set('cfg', cfg); msg('Saved.');
 }
+function applyLook() {
+  Viz.setTheme(cfg.theme || 'mono');
+  document.querySelectorAll('[data-theme-pick]').forEach(b => b.setAttribute('aria-pressed', b.dataset.themePick === Viz.theme));
+  $('typed').hidden = cfg.textOn === false; $('textOn').checked = cfg.textOn !== false; $('clockTimers').checked = !!cfg.clockTimers;
+}
+function renderLines() {
+  const field = (label, value, save) => { const l = document.createElement('label'), a = document.createElement('textarea'); a.value = value; a.rows = Math.max(2, value.split('\n').length); a.oninput = () => save(a.value); l.append(label, a); return l; };
+  $('lines').replaceChildren(...allLines().map(x => {
+    const d = document.createElement('div'); d.className = 'line';
+    const put = (k, val) => {
+      if (x.base) lineEdits.edits[x.id] = { ...lineEdits.edits[x.id], [k]: val }; else lineEdits.custom.find(c => c.id === x.id)[k] = val;
+      store.set('lines', lineEdits);
+    };
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = x.base ? 'Restore default' : 'Delete';
+    b.onclick = () => { if (x.base) delete lineEdits.edits[x.id]; else lineEdits.custom = lineEdits.custom.filter(c => c.id !== x.id); store.set('lines', lineEdits); renderLines(); };
+    d.append(field('When you say', x.t, v => put('t', v)), field('He replies', x.r, v => put('r', v)), b); return d;
+  }));
+}
+const TITLES = { home: 'Settings', reminders: 'Reminders', setup: 'Setup', utility: 'Utility', ui: 'UI' };
+function page(n) {
+  document.querySelectorAll('[data-page]').forEach(e => { e.hidden = e.dataset.page !== n; });
+  $('menuTitle').textContent = TITLES[n]; $('back').style.visibility = n === 'home' ? 'hidden' : 'visible'; $('menu').scrollTop = 0; $('qr').replaceChildren(); msg('');
+  if (n === 'reminders') renderLists(); if (n === 'setup') loadSettings(); if (n === 'utility') renderLines();
+}
+function openMenu(n = 'home') { hush(); setState('sleep'); page(n); if (!$('menu').open) $('menu').showModal(); }
 const setupCode = () => 'JARVIS1:' + btoa(JSON.stringify({ g: cfg.gemini, e: cfg.eleven, v: cfg.voice, s: cfg.spotifyId, r: store.get('sp', {}).refresh }));
 function useCode(t) {
   try {
@@ -529,25 +649,34 @@ $('scan').onchange = async e => {
 };
 $('usePaste').onclick = () => useCode($('paste').value.trim());
 $('save').onclick = saveSettings;
+$('testVoice').onclick = testVoice;
 $('connect').onclick = () => { saveSettings(); connectSpotify(); };
-$('openSettings').onclick = () => { hush(); setState('sleep'); loadSettings(); $('setDlg').showModal(); };
-$('setDlg').onclose = () => { $('qr').replaceChildren(); msg(''); if (cfg.gemini && !pending) onOpen(); };
-$('openList').onclick = () => { renderLists(); $('listDlg').showModal(); };
+$('openMenu').onclick = () => openMenu();
+$('back').onclick = () => page('home');
+$('closeMenu').onclick = () => $('menu').close();
+$('menu').onclose = () => { $('qr').replaceChildren(); if (state === 'sleep') { clearLinks(); onOpen(); } };
+document.querySelectorAll('[data-go]').forEach(b => { b.onclick = () => page(b.dataset.go); });
+document.querySelectorAll('[data-theme-pick]').forEach(b => { b.onclick = () => { cfg.theme = b.dataset.themePick; store.set('cfg', cfg); applyLook(); }; });
+$('textOn').onchange = () => { cfg.textOn = $('textOn').checked; store.set('cfg', cfg); applyLook(); };
+$('clockTimers').onchange = () => { cfg.clockTimers = $('clockTimers').checked; store.set('cfg', cfg); };
+$('addLine').onclick = () => { lineEdits.custom.push({ id: newId(), t: '', r: '' }); store.set('lines', lineEdits); renderLines(); $('lines').lastElementChild.querySelector('textarea').focus(); };
+$('doBriefing').onclick = () => { unlock(); hush(); handle('Give me my daily briefing.'); };
+$('doWeather').onclick = () => { unlock(); hush(); handle('Give me the weather report.'); };
 $('dismiss').onclick = dismiss;
 $('typed').onsubmit = e => { e.preventDefault(); const t = $('text').value.trim(); if (!t) return; $('text').value = ''; $('text').blur(); unlock(); hush(); handle(t); };
 $('orb').onclick = () => {
-  unlock();
-  if (state === 'listening') { if (stopRecording) stopRecording(); else rec?.stop(); return; }
-  if (pending) return deliver(++run);
+  unlock(); quietRounds = 0;
+  if (state === 'listening') { if (stopRecording) stopRecording(); else listen.finish?.(); return; }
   if (state === 'thinking') return;
   if (state === 'speaking') hush();
+  if (pending && cfg.gemini) return open();
   clearLinks(); listen();
 };
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); if (state === 'listening' || state === 'speaking') { hush(); setState('sleep'); } }
-  else if (Date.now() - hiddenAt > 30 * 60e3 && !document.querySelector('dialog[open]')) { hush(); history = []; turns = 0; show(''); clearLinks(); onOpen(); }
+  else if (Date.now() - hiddenAt > 30 * 60e3 && !document.querySelector('dialog[open]')) { hush(); turns = 0; clearLinks(); onOpen(); }
 });
-window.speechSynthesis?.addEventListener?.('voiceschanged', () => { if ($('setDlg').open) loadSettings(); });
-renderLists(); loadSettings();
+window.speechSynthesis?.addEventListener?.('voiceschanged', () => { if ($('menu').open) loadSettings(); });
+applyLook(); renderLists(); loadSettings();
 if (/[?&](code|error)=/.test(location.search)) finishSpotify(); else onOpen();
