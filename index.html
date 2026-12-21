@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com https://api.elevenlabs.io https://api.open-meteo.com https://api.tfl.gov.uk https://api.spotify.com https://accounts.spotify.com; media-src blob: data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Jarvis">
+<meta name="theme-color" content="#0b0d12">
+<title>Jarvis</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-state="sleep">
+<header>
+  <button id="openList" type="button">Reminders <span id="count"></span></button>
+  <button id="openSettings" type="button">Settings</button>
+</header>
+
+<main>
+  <button id="orb" type="button" aria-label="Talk to Jarvis"><span></span></button>
+  <p id="status" role="status">Tap to wake</p>
+  <div id="caption" aria-live="polite"></div>
+  <div id="links"></div>
+</main>
+
+<footer>
+  <form id="typed">
+    <input id="text" autocomplete="off" enterkeyhint="send" placeholder="Or type to Jarvis" aria-label="Message">
+    <button type="submit">Send</button>
+  </form>
+  <button id="dismiss" type="button">Dismiss Jarvis</button>
+</footer>
+
+<dialog id="listDlg">
+  <h2>Reminders</h2><ul id="reminders"></ul>
+  <h2>Remembered facts</h2><ul id="facts"></ul>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+
+<dialog id="setDlg">
+  <h2>Settings</h2>
+  <label>Gemini API key <input id="gemini" type="password" autocomplete="off"></label>
+  <label>ElevenLabs API key (optional) <input id="eleven" type="password" autocomplete="off"></label>
+  <label>ElevenLabs voice ID (optional) <input id="voice" autocomplete="off"></label>
+  <label>Spotify Client ID (optional) <input id="spotifyId" autocomplete="off"></label>
+  <p class="hint">Spotify redirect address: <code id="redirect"></code></p>
+  <label>Apple voice <select id="appleVoice"></select></label>
+  <label class="check"><input id="clockTimers" type="checkbox"> Use iPhone Clock timers (needs the "Jarvis Timer" Shortcut)</label>
+  <div class="row"><button id="save" type="button">Save</button><button id="connect" type="button">Connect Spotify</button></div>
+  <p id="setMsg" role="status"></p>
+  <h2>Move setup to iPhone</h2>
+  <p class="hint">Treat this code like a password. It contains your keys.</p>
+  <div class="row"><button id="makeQr" type="button">Show setup code</button>
+  <label class="filebtn">Scan setup code<input id="scan" type="file" accept="image/*" capture="environment"></label></div>
+  <div id="qr"></div>
+  <label>Or paste a setup code <input id="paste" autocomplete="off"></label>
+  <button id="usePaste" type="button">Use pasted code</button>
+  <p class="hint">Voice by ElevenLabs when enabled. Weather by Open-Meteo. Powered by TfL Open Data.</p>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+
+<script src="qrcode.js"></script>
+<script src="jsQR.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
